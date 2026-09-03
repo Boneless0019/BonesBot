@@ -82,6 +82,15 @@ public class WebTradeHub<T> : IWebTradeHub where T : PKM, new()
                     var prefer = EntityFileExtension.GetContextFromExtension(f);
                     var pkm = EntityFormat.GetFromBytes(bytes, prefer);
                     if (pkm == null) return null;
+
+                    // The catalog folder is shared across every game the
+                    // owner might host (.pk8/.pk9/.pb8/.pa8/.pa9/.pb7 side by
+                    // side) — only surface files whose native format matches
+                    // whatever game is actually running right now.
+                    // EntityFormat.GetFromBytes already parses each file as
+                    // its own native type, so a plain type check is enough.
+                    if (pkm is not T) return null;
+
                     var speciesName = GameInfo.Strings.Species[pkm.Species];
                     var displayName = !string.IsNullOrWhiteSpace(pkm.Nickname) && pkm.Nickname != speciesName
                         ? $"{pkm.Nickname} ({speciesName})"

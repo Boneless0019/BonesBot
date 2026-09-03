@@ -45,9 +45,9 @@ If `member-keys.txt` does not exist, all key validation returns `{ "valid": fals
 The catalog lets you pre-load specific Pokémon files that users can browse and pick from instead of writing a Showdown Set.
 
 1. Create a folder named `pokemon-catalog` in the same folder as `SysBot.exe`
-2. Drop `.pk8`, `.pk9`, `.pb8`, `.pa8`, `.pb7` files into it
+2. Drop files for any game you host into it — `.pk8` (SWSH), `.pk9` (SV), `.pb8` (BDSP), `.pa8` (PLA), `.pa9` (PLZA), `.pb7` (LGPE). They can all live in the same folder at once.
 
-The bot reads each file on every `/api/catalog` request, determines the species name, display name, Dex number, and shiny status automatically. The catalog is served sorted by Dex number and then display name.
+The bot reads each file on every `/api/catalog` request, determines the species name, display name, Dex number, and shiny status automatically. **Only files matching the format of the game currently running are returned** — e.g. while hosting SV, a `.pa9` (PLZA) file in the folder is skipped, not shown as a mismatched/untradeable entry. The catalog is served sorted by Dex number and then display name.
 
 Files with invalid or unreadable data are silently skipped.
 
