@@ -970,7 +970,7 @@ public class PokeTradeBotSV(PokeTradeHub<PK9> Hub, PokeBotState Config) : PokeRo
         await Task.Delay(2_000, token).ConfigureAwait(false);
         Log("Waiting for Surprise Trade partner...");
 
-        var waitMs = Hub.Config.Trade.TradeWaitTime * 1_000;
+        var waitMs = Hub.Config.Trade.TradeConfiguration.TradeWaitTime * 1_000;
         var waited = 0;
         const int pollInterval = 500;
         while (waited < waitMs)
@@ -990,7 +990,7 @@ public class PokeTradeBotSV(PokeTradeHub<PK9> Hub, PokeBotState Config) : PokeRo
                     if (++cnt > 60) break; // 30-second safety cap
                 }
                 await Task.Delay(3_000, token).ConfigureAwait(false);
-                TradeSettings.AddCompletedSurprise();
+                TradeSettings.CountStatsSettings.AddCompletedSurprise();
                 Log("Surprise Trade complete!");
                 StartFromOverworld = true;
                 return PokeTradeResult.Success;
@@ -1007,7 +1007,7 @@ public class PokeTradeBotSV(PokeTradeHub<PK9> Hub, PokeBotState Config) : PokeRo
                     {
                         // Box 1 Slot 1 changed — the trade completed while we were in the overworld.
                         await Task.Delay(3_000, token).ConfigureAwait(false);
-                        TradeSettings.AddCompletedSurprise();
+                        TradeSettings.CountStatsSettings.AddCompletedSurprise();
                         Log("Surprise Trade complete! (completed from overworld)");
                         StartFromOverworld = true;
                         return PokeTradeResult.Success;
@@ -1099,7 +1099,6 @@ public class PokeTradeBotSV(PokeTradeHub<PK9> Hub, PokeBotState Config) : PokeRo
         return true;
     }
 
-    protected virtual (PokeTradeDetail<PK9>? detail, uint priority) GetTradeData(PokeRoutineType type)
     private async Task<PokeTradeResult> PerformBatchTrade(SAV9SV sav, PokeTradeDetail<PK9> poke, CancellationToken token)
     {
         int completedTrades = 0;

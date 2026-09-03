@@ -2,11 +2,8 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
-<<<<<<< HEAD
 using System.Net.Sockets;
-=======
 using System.Runtime.InteropServices;
->>>>>>> 5c388e7 (Initial methods for safe sys-botbase reads)
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -67,8 +64,6 @@ public sealed class SwitchSocketAsync : SwitchSocket, ISwitchConnectionAsync
         InitializeSocket();
     }
 
-<<<<<<< HEAD
-=======
     /// <summary> Only call this if you are sending small commands. </summary>
     public ValueTask<int> SendAsync(byte[] buffer, CancellationToken token) => Connection.SendAsync(buffer, token);
 
@@ -185,7 +180,6 @@ public sealed class SwitchSocketAsync : SwitchSocket, ISwitchConnectionAsync
         }
     }
 
->>>>>>> 5c388e7 (Initial methods for safe sys-botbase reads)
     public async Task<string> GetBotbaseVersion(CancellationToken token)
     {
         try
@@ -208,30 +202,6 @@ public sealed class SwitchSocketAsync : SwitchSocket, ISwitchConnectionAsync
 
     public async Task<string> GetGameInfo(string info, CancellationToken token)
     {
-<<<<<<< HEAD
-        var bytes = await ReadRaw(SwitchCommand.GetGameInfo(info), 17, token).ConfigureAwait(false);
-        return Encoding.ASCII.GetString(bytes).Trim(['\0', '\n']);
-    }
-
-    public async Task<ulong> GetHeapBaseAsync(CancellationToken token)
-    {
-        var baseBytes = await ReadBytesFromCmdAsync(SwitchCommand.GetHeapBase(), sizeof(ulong), token).ConfigureAwait(false);
-        Array.Reverse(baseBytes, 0, 8);
-        return BitConverter.ToUInt64(baseBytes, 0);
-    }
-
-    public async Task<ulong> GetMainNsoBaseAsync(CancellationToken token)
-    {
-        byte[] baseBytes = await ReadBytesFromCmdAsync(SwitchCommand.GetMainNsoBase(), sizeof(ulong), token).ConfigureAwait(false);
-        Array.Reverse(baseBytes, 0, 8);
-        return BitConverter.ToUInt64(baseBytes, 0);
-    }
-
-    public async Task<string> GetTitleID(CancellationToken token)
-    {
-        var bytes = await ReadRaw(SwitchCommand.GetTitleID(), 17, token).ConfigureAwait(false);
-        return Encoding.ASCII.GetString(bytes).Trim();
-=======
         try
         {
             var bytes = await ReadRaw(SwitchCommand.GetGameInfo(info), 17, token).ConfigureAwait(false);
@@ -247,7 +217,6 @@ public sealed class SwitchSocketAsync : SwitchSocket, ISwitchConnectionAsync
             Log($"{nameof(GetGameInfo)} failed: {ex.Message}");
             return string.Empty;
         }
->>>>>>> 5c388e7 (Initial methods for safe sys-botbase reads)
     }
 
     public async Task<bool> IsProgramRunning(ulong pid, CancellationToken token)
@@ -286,13 +255,6 @@ public sealed class SwitchSocketAsync : SwitchSocket, ISwitchConnectionAsync
         }
     }
 
-    public async Task<ulong> PointerAll(IEnumerable<long> jumps, CancellationToken token)
-    {
-        var offsetBytes = await ReadBytesFromCmdAsync(SwitchCommand.PointerAll(jumps), sizeof(ulong), token).ConfigureAwait(false);
-        Array.Reverse(offsetBytes, 0, 8);
-        return BitConverter.ToUInt64(offsetBytes, 0);
-    }
-
     public Task<byte[]> PointerPeek(int size, IEnumerable<long> jumps, CancellationToken token)
     {
         return ReadBytesFromCmdAsync(SwitchCommand.PointerPeek(jumps, size), size, token);
@@ -303,31 +265,60 @@ public sealed class SwitchSocketAsync : SwitchSocket, ISwitchConnectionAsync
         await SendAsync(SwitchCommand.PointerPoke(jumps, data), token).ConfigureAwait(false);
     }
 
-    public async Task<ulong> PointerRelative(IEnumerable<long> jumps, CancellationToken token)
+    public async Task<ulong> PointerAll(IEnumerable<long> jumps, CancellationToken token)
     {
-        var offsetBytes = await ReadBytesFromCmdAsync(SwitchCommand.PointerRelative(jumps), sizeof(ulong), token).ConfigureAwait(false);
-        Array.Reverse(offsetBytes, 0, 8);
-        return BitConverter.ToUInt64(offsetBytes, 0);
+        try
+        {
+            var offsetBytes = await ReadBytesFromCmdAsync(SwitchCommand.PointerAll(jumps), sizeof(ulong), token).ConfigureAwait(false);
+            if (offsetBytes.Length < sizeof(ulong))
+            {
+                Log($"{nameof(PointerAll)}: Invalid response length {offsetBytes?.Length ?? 0}");
+                return 0;
+            }
+            Array.Reverse(offsetBytes, 0, sizeof(ulong));
+            return BitConverter.ToUInt64(offsetBytes, 0);
+        }
+        catch (Exception ex)
+        {
+            Log($"{nameof(PointerAll)} failed: {ex.Message}");
+            return 0;
+        }
     }
 
-    public Task<byte[]> ReadBytesAbsoluteAsync(ulong offset, int length, CancellationToken token) => Read(Absolute, offset, length, token);
-
-    public Task<byte[]> ReadBytesAbsoluteMultiAsync(IReadOnlyDictionary<ulong, int> offsetSizes, CancellationToken token) => ReadMulti(Absolute, offsetSizes, token);
-
-    public Task<byte[]> ReadBytesAsync(uint offset, int length, CancellationToken token) => Read(Heap, offset, length, token);
-
-    public Task<byte[]> ReadBytesMainAsync(ulong offset, int length, CancellationToken token) => Read(Main, offset, length, token);
-
-    public Task<byte[]> ReadBytesMainMultiAsync(IReadOnlyDictionary<ulong, int> offsetSizes, CancellationToken token) => ReadMulti(Main, offsetSizes, token);
-
-    public Task<byte[]> ReadBytesMultiAsync(IReadOnlyDictionary<ulong, int> offsetSizes, CancellationToken token) => ReadMulti(Heap, offsetSizes, token);
+    public async Task<ulong> PointerRelative(IEnumerable<long> jumps, CancellationToken token)
+    {
+        try
+        {
+            var offsetBytes = await ReadBytesFromCmdAsync(SwitchCommand.PointerRelative(jumps), sizeof(ulong), token).ConfigureAwait(false);
+            if (offsetBytes.Length < sizeof(ulong))
+            {
+                Log($"{nameof(PointerRelative)}: Invalid response length {offsetBytes?.Length ?? 0}");
+                return 0;
+            }
+            Array.Reverse(offsetBytes, 0, sizeof(ulong));
+            return BitConverter.ToUInt64(offsetBytes, 0);
+        }
+        catch (Exception ex)
+        {
+            Log($"{nameof(PointerRelative)} failed: {ex.Message}");
+            return 0;
+        }
+    }
 
     public async Task<byte[]> ReadRaw(byte[] command, int length, CancellationToken token)
     {
-        await SendAsync(command, token).ConfigureAwait(false);
-        var buffer = new byte[length];
-        await Connection.ReceiveAsync(buffer, token);
-        return buffer;
+        try
+        {
+            await SendAsync(command, token).ConfigureAwait(false);
+            var buffer = new byte[length];
+            await Connection.ReceiveAsync(buffer, token).ConfigureAwait(false);
+            return buffer;
+        }
+        catch (Exception ex)
+        {
+            Log($"{nameof(ReadRaw)} failed: {ex.Message}");
+            return [];
+        }
     }
 
     public override void Reset()
@@ -339,32 +330,16 @@ public sealed class SwitchSocketAsync : SwitchSocket, ISwitchConnectionAsync
         Connect();
     }
 
-    /// <summary> Only call this if you are sending small commands. </summary>
-    public ValueTask<int> SendAsync(byte[] buffer, CancellationToken token) => Connection.SendAsync(buffer, token);
-
     public async Task SendRaw(byte[] command, CancellationToken token)
     {
-        await SendAsync(command, token).ConfigureAwait(false);
-    }
-
-    public Task WriteBytesAbsoluteAsync(byte[] data, ulong offset, CancellationToken token) => Write(Absolute, data, offset, token);
-
-    public Task WriteBytesAsync(byte[] data, uint offset, CancellationToken token) => Write(Heap, data, offset, token);
-
-    public Task WriteBytesMainAsync(byte[] data, ulong offset, CancellationToken token) => Write(Main, data, offset, token);
-
-    private static byte[] DecodeResult(ReadOnlyMemory<byte> buffer, int length)
-    {
-        var result = new byte[length];
-        var span = buffer.Span[..^1]; // Last byte is always a terminator
-        Decoder.LoadHexBytesTo(span, result);
-        return result;
-    }
-
-    private static byte[] GetPoke(ICommandBuilder b, byte[] data, ulong offset, int i, int length)
-    {
-        var slice = data.AsSpan(i, length);
-        return b.Poke(offset + (uint)i, slice);
+        try
+        {
+            await SendAsync(command, token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log($"{nameof(SendRaw)} failed: {ex.Message}");
+        }
     }
 
     private async Task<byte[]> FlexRead(CancellationToken token)
@@ -419,18 +394,6 @@ public sealed class SwitchSocketAsync : SwitchSocket, ISwitchConnectionAsync
         return result;
     }
 
-    private async Task<byte[]> ReadBytesFromCmdAsync(byte[] cmd, int length, CancellationToken token)
-    {
-        await SendAsync(cmd, token).ConfigureAwait(false);
-        var size = (length * 2) + 1;
-        var buffer = ArrayPool<byte>.Shared.Rent(size);
-        var mem = buffer.AsMemory()[..size];
-        await Connection.ReceiveAsync(mem, token);
-        var result = DecodeResult(mem, length);
-        ArrayPool<byte>.Shared.Return(buffer, true);
-        return result;
-    }
-
     private Task<byte[]> ReadMulti(ICommandBuilder b, IReadOnlyDictionary<ulong, int> offsetSizes, CancellationToken token)
     {
         var totalSize = offsetSizes.Values.Sum();
@@ -457,91 +420,11 @@ public sealed class SwitchSocketAsync : SwitchSocket, ISwitchConnectionAsync
             await Task.Delay((MaximumTransferSize / DelayFactor) + BaseDelay, token).ConfigureAwait(false);
         }
     }
-<<<<<<< HEAD
-=======
 
     private static byte[] GetPoke(ICommandBuilder b, byte[] data, ulong offset, int i, int length)
     {
         var slice = data.AsSpan(i, length);
         return b.Poke(offset + (uint)i, slice);
-    }
-
-    public async Task<byte[]> ReadRaw(byte[] command, int length, CancellationToken token)
-    {
-        try
-        {
-            await SendAsync(command, token).ConfigureAwait(false);
-            var buffer = new byte[length];
-            await Connection.ReceiveAsync(buffer, token).ConfigureAwait(false);
-            return buffer;
-        }
-        catch (Exception ex)
-        {
-            Log($"{nameof(ReadRaw)} failed: {ex.Message}");
-            return [];
-        }
-    }
-
-    public async Task SendRaw(byte[] command, CancellationToken token)
-    {
-        try
-        {
-            await SendAsync(command, token).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            Log($"{nameof(SendRaw)} failed: {ex.Message}");
-        }
-    }
-
-    public Task<byte[]> PointerPeek(int size, IEnumerable<long> jumps, CancellationToken token)
-    {
-        return ReadBytesFromCmdAsync(SwitchCommand.PointerPeek(jumps, size), size, token);
-    }
-
-    public async Task PointerPoke(byte[] data, IEnumerable<long> jumps, CancellationToken token)
-    {
-        await SendAsync(SwitchCommand.PointerPoke(jumps, data), token).ConfigureAwait(false);
-    }
-
-    public async Task<ulong> PointerAll(IEnumerable<long> jumps, CancellationToken token)
-    {
-        try
-        {
-            var offsetBytes = await ReadBytesFromCmdAsync(SwitchCommand.PointerAll(jumps), sizeof(ulong), token).ConfigureAwait(false);
-            if (offsetBytes.Length < sizeof(ulong))
-            {
-                Log($"{nameof(PointerAll)}: Invalid response length {offsetBytes?.Length ?? 0}");
-                return 0;
-            }
-            Array.Reverse(offsetBytes, 0, sizeof(ulong));
-            return BitConverter.ToUInt64(offsetBytes, 0);
-        }
-        catch (Exception ex)
-        {
-            Log($"{nameof(PointerAll)} failed: {ex.Message}");
-            return 0;
-        }
-    }
-
-    public async Task<ulong> PointerRelative(IEnumerable<long> jumps, CancellationToken token)
-    {
-        try
-        {
-            var offsetBytes = await ReadBytesFromCmdAsync(SwitchCommand.PointerRelative(jumps), sizeof(ulong), token).ConfigureAwait(false);
-            if (offsetBytes.Length < sizeof(ulong))
-            {
-                Log($"{nameof(PointerRelative)}: Invalid response length {offsetBytes?.Length ?? 0}");
-                return 0;
-            }
-            Array.Reverse(offsetBytes, 0, sizeof(ulong));
-            return BitConverter.ToUInt64(offsetBytes, 0);
-        }
-        catch (Exception ex)
-        {
-            Log($"{nameof(PointerRelative)} failed: {ex.Message}");
-            return 0;
-        }
     }
 
     private async Task<(bool, T)> TryReadInternal<T>(Func<ulong, int, CancellationToken, Task<byte[]>> readMethod, ulong offset, CancellationToken token) where T : unmanaged
@@ -571,5 +454,4 @@ public sealed class SwitchSocketAsync : SwitchSocket, ISwitchConnectionAsync
 
     public Task<(bool Success, T Value)> TryReadAbsolute<T>(ulong offset, CancellationToken token) where T : unmanaged
         => TryReadInternal<T>(ReadBytesAbsoluteAsync, offset, token);
->>>>>>> 5c388e7 (Initial methods for safe sys-botbase reads)
 }

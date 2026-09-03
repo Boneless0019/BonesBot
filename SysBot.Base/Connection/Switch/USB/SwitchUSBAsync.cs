@@ -126,6 +126,15 @@ public sealed class SwitchUSBAsync(int Port) : SwitchUSB(Port), ISwitchConnectio
         }, token);
     }
 
+    public Task<byte[]> PixelPeek(CancellationToken token)
+    {
+        return Task.Run(() =>
+        {
+            Send(SwitchCommand.PixelPeek(false));
+            return PixelPeekUSB();
+        }, token);
+    }
+
     public Task<byte[]> ReadRaw(byte[] command, int length, CancellationToken token)
     {
         return Task.Run(() =>
