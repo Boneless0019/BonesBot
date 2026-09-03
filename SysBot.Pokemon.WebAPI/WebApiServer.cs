@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using SysBot.Base;
+using SysBot.Pokemon.WebAPI.Auth;
+using SysBot.Pokemon.WebAPI.Data;
 using System;
 using System.IO;
 using System.Text.Json;
@@ -14,11 +16,37 @@ namespace SysBot.Pokemon.WebAPI;
 public static class WebApiServer
 {
     private static IWebTradeHub? _hub;
+    private static bool _started;
+
+    // Bundle id for Sign in with Apple's audience check — must match
+    // App/project.yml's PRODUCT_BUNDLE_IDENTIFIER in BonesBotTrade.
+    // Overridable via apple-bundle-id.txt for forks/other apps.
+    private static readonly AppleTokenVerifier AppleVerifier = new(
+        ReadFirstLine("apple-bundle-id.txt") ?? "xyz.decima.bonesbottrade");
+
+    // Google Sign-In has no fixed default — the iOS OAuth Client ID comes
+    // from Google Cloud Console and must be dropped in google-client-id.txt
+    // next to the bot binary before /api/auth/google will work.
+    private static readonly GoogleTokenVerifier? GoogleVerifier =
+        ReadFirstLine("google-client-id.txt") is { } clientId ? new GoogleTokenVerifier(clientId) : null;
 
     public static void Start(IWebTradeHub hub, int port = 5000, CancellationToken token = default)
     {
         _hub = hub;
+        if (_started)
+            return; // Kestrel is already bound; just update which hub future requests use.
+        _started = true;
+        AppDb.Initialize();
         Task.Run(() => RunAsync(port, token), token);
+    }
+
+    private static string? ReadFirstLine(string fileName)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, fileName);
+        if (!File.Exists(path))
+            return null;
+        var line = File.ReadLines(path).FirstOrDefault(l => !string.IsNullOrWhiteSpace(l));
+        return line?.Trim();
     }
 
     private static async Task RunAsync(int port, CancellationToken token)
@@ -66,6 +94,17 @@ public static class WebApiServer
                 return Results.Json(_hub.GetCatalog());
             });
 
+            // GET /api/catalog/{fileName}/detail
+            app.MapGet("/api/catalog/{fileName}/detail", (string fileName) =>
+            {
+                if (_hub is null)
+                    return Results.Json(new { error = "Bot server not ready." }, statusCode: 503);
+                var detail = _hub.GetDetail(fileName);
+                if (detail is null)
+                    return Results.Json(new { error = "Not found." }, statusCode: 404);
+                return Results.Json(detail);
+            });
+
             // GET /api/status
             app.MapGet("/api/status", () =>
             {
@@ -79,6 +118,30 @@ public static class WebApiServer
                     botCount = _hub.BotCount,
                     game = _hub.GameVersion,
                 });
+            });
+
+            // POST /api/legality-check  { showdownSet }
+            // Same PKHeX legality logic SubmitShowdownTrade runs, without
+            // enqueueing — lets a client show pass/fail before Submit.
+            app.MapPost("/api/legality-check", async (HttpRequest request) =>
+            {
+                if (_hub is null)
+                    return Results.Json(new { legal = false, message = "Bot server not ready." }, statusCode: 503);
+
+                string body;
+                using (var reader = new StreamReader(request.Body))
+                    body = await reader.ReadToEndAsync();
+
+                JsonElement root;
+                try { root = JsonDocument.Parse(body).RootElement; }
+                catch { return Results.Json(new { legal = false, message = "Invalid JSON." }, statusCode: 400); }
+
+                var showdownSet = root.TryGetProperty("showdownSet", out var el) ? el.GetString() : null;
+                if (string.IsNullOrWhiteSpace(showdownSet))
+                    return Results.Json(new { legal = false, message = "showdownSet is required." }, statusCode: 400);
+
+                var result = _hub.CheckShowdownLegality(showdownSet.Trim());
+                return Results.Json(result);
             });
 
             // POST /api/trade  { trainerName, showdownSet }
@@ -102,13 +165,20 @@ public static class WebApiServer
                 if (string.IsNullOrWhiteSpace(trainerName))
                     trainerName = "WebUser";
 
+                // Requests from the iOS app carry a bearer session token so the
+                // resulting trade can be tied to an account for history; the
+                // open web frontend has none, and that's fine — anonymous trades
+                // just don't show up in anyone's history.
+                var bearer = SessionAuth.ExtractBearerToken(request.Headers.Authorization);
+                var user = SessionAuth.Validate(bearer);
+
                 // Support both catalog file trades and custom showdown set trades
                 var fileName = root.TryGetProperty("fileName", out var fn) ? fn.GetString() : null;
                 var showdownSet = root.TryGetProperty("showdownSet", out var el) ? el.GetString() : null;
 
                 if (!string.IsNullOrWhiteSpace(fileName))
                 {
-                    var result2 = _hub.SubmitFileTrade(trainerName, fileName.Trim());
+                    var result2 = _hub.SubmitFileTrade(trainerName, fileName.Trim(), user?.Id);
                     return Results.Json(new
                     {
                         success = result2.Success,
@@ -122,7 +192,7 @@ public static class WebApiServer
                 if (string.IsNullOrWhiteSpace(showdownSet))
                     return Results.Json(new { success = false, message = "Either fileName or showdownSet is required." }, statusCode: 400);
 
-                var result = _hub.SubmitShowdownTrade(trainerName, showdownSet.Trim());
+                var result = _hub.SubmitShowdownTrade(trainerName, showdownSet.Trim(), user?.Id);
                 return Results.Json(new
                 {
                     success = result.Success,
@@ -164,6 +234,130 @@ public static class WebApiServer
                 return Results.Json(_hub.GetQueueList());
             });
 
+            // ---- Accounts (iOS app only — the routes above stay open for the
+            // existing web frontend) ----
+
+            // POST /api/auth/apple  { identityToken }
+            app.MapPost("/api/auth/apple", async (HttpRequest request) =>
+            {
+                var token = await ReadTokenField(request);
+                if (token is null)
+                    return Results.Json(new { success = false, message = "identityToken is required." }, statusCode: 400);
+
+                var identity = await AppleVerifier.VerifyAsync(token);
+                if (identity is null)
+                    return Results.Json(new { success = false, message = "Could not verify Apple identity token." }, statusCode: 401);
+
+                var (sessionToken, user) = SessionAuth.SignIn("apple", identity);
+                return Results.Json(new { success = true, token = sessionToken, userId = user.Id, email = user.Email, displayName = user.DisplayName });
+            });
+
+            // POST /api/auth/google  { identityToken }
+            app.MapPost("/api/auth/google", async (HttpRequest request) =>
+            {
+                if (GoogleVerifier is null)
+                    return Results.Json(new { success = false, message = "Google Sign-In is not configured on this server (missing google-client-id.txt)." }, statusCode: 503);
+
+                var token = await ReadTokenField(request);
+                if (token is null)
+                    return Results.Json(new { success = false, message = "identityToken is required." }, statusCode: 400);
+
+                var identity = await GoogleVerifier.VerifyAsync(token);
+                if (identity is null)
+                    return Results.Json(new { success = false, message = "Could not verify Google identity token." }, statusCode: 401);
+
+                var (sessionToken, user) = SessionAuth.SignIn("google", identity);
+                return Results.Json(new { success = true, token = sessionToken, userId = user.Id, email = user.Email, displayName = user.DisplayName });
+            });
+
+            // GET /api/me
+            app.MapGet("/api/me", (HttpRequest request) =>
+            {
+                var bearer = SessionAuth.ExtractBearerToken(request.Headers.Authorization);
+                var user = SessionAuth.Validate(bearer);
+                if (user is null)
+                    return Results.Json(new { error = "Not signed in." }, statusCode: 401);
+                return Results.Json(new { userId = user.Id, email = user.Email, displayName = user.DisplayName });
+            });
+
+            // POST /api/auth/logout
+            app.MapPost("/api/auth/logout", (HttpRequest request) =>
+            {
+                var bearer = SessionAuth.ExtractBearerToken(request.Headers.Authorization);
+                SessionAuth.SignOut(bearer);
+                return Results.Json(new { success = true });
+            });
+
+            // GET /api/trades/mine
+            app.MapGet("/api/trades/mine", (HttpRequest request) =>
+            {
+                var bearer = SessionAuth.ExtractBearerToken(request.Headers.Authorization);
+                var user = SessionAuth.Validate(bearer);
+                if (user is null)
+                    return Results.Json(new { error = "Not signed in." }, statusCode: 401);
+
+                using var conn = AppDb.OpenConnection();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    SELECT Id, SpeciesName, IsShiny, Level, TradeCode, RequestedAtUtc, CompletedAtUtc, FilePath
+                    FROM TradeHistory WHERE UserId = $u ORDER BY RequestedAtUtc DESC
+                    """;
+                cmd.Parameters.AddWithValue("$u", user.Id);
+                using var reader = cmd.ExecuteReader();
+
+                var rows = new System.Collections.Generic.List<object>();
+                while (reader.Read())
+                {
+                    rows.Add(new
+                    {
+                        id = reader.GetString(0),
+                        speciesName = reader.GetString(1),
+                        isShiny = reader.GetInt64(2) != 0,
+                        level = reader.GetInt64(3),
+                        tradeCode = reader.GetInt64(4),
+                        requestedAtUtc = reader.GetString(5),
+                        completedAtUtc = reader.IsDBNull(6) ? null : reader.GetString(6),
+                        hasFile = !reader.IsDBNull(7),
+                    });
+                }
+                return Results.Json(rows);
+            });
+
+            // GET /api/trades/{id}/file
+            app.MapGet("/api/trades/{id}/file", (string id, HttpRequest request) =>
+            {
+                var bearer = SessionAuth.ExtractBearerToken(request.Headers.Authorization);
+                var user = SessionAuth.Validate(bearer);
+                if (user is null)
+                    return Results.Json(new { error = "Not signed in." }, statusCode: 401);
+
+                using var conn = AppDb.OpenConnection();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT FilePath FROM TradeHistory WHERE Id = $id AND UserId = $u";
+                cmd.Parameters.AddWithValue("$id", id);
+                cmd.Parameters.AddWithValue("$u", user.Id);
+                var filePath = cmd.ExecuteScalar() as string;
+
+                if (filePath is null || !File.Exists(filePath))
+                    return Results.Json(new { error = "File not found." }, statusCode: 404);
+
+                return Results.File(filePath, "application/octet-stream", Path.GetFileName(filePath));
+            });
+
+            // GET /api/admin/stats?key=...
+            // Lets the owner check how many accounts exist without touching the
+            // sqlite file directly. Gated by admin-key.txt, same convention as
+            // member-keys.txt — create that file with one secret line to enable.
+            app.MapGet("/api/admin/stats", (HttpRequest request) =>
+            {
+                var adminKey = ReadFirstLine("admin-key.txt");
+                var provided = request.Query["key"].ToString();
+                if (string.IsNullOrEmpty(adminKey) || provided != adminKey)
+                    return Results.Json(new { error = "Not authorized." }, statusCode: 401);
+
+                return Results.Json(new { totalUsers = SessionAuth.CountUsers() });
+            });
+
             LogUtil.LogInfo($"Web API available at http://localhost:{port}", "WebAPI");
             await app.StartAsync(token);
             await Task.Delay(Timeout.Infinite, token).ContinueWith(_ => { }, TaskContinuationOptions.OnlyOnCanceled);
@@ -172,6 +366,24 @@ public static class WebApiServer
         catch (Exception ex)
         {
             LogUtil.LogSafe(ex, "WebAPI");
+        }
+    }
+
+    private static async Task<string?> ReadTokenField(HttpRequest request)
+    {
+        string body;
+        using (var reader = new StreamReader(request.Body))
+            body = await reader.ReadToEndAsync();
+
+        try
+        {
+            var root = JsonDocument.Parse(body).RootElement;
+            var value = root.TryGetProperty("identityToken", out var el) ? el.GetString() : null;
+            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        }
+        catch
+        {
+            return null;
         }
     }
 }

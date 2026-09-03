@@ -1,6 +1,7 @@
 using PKHeX.Core;
 using SysBot.Base;
 using SysBot.Pokemon.Helpers;
+using SysBot.Pokemon.WebAPI;
 using SysBot.Pokemon.WinForms.Properties;
 using SysBot.Pokemon.Z3;
 using System;
@@ -71,6 +72,7 @@ public sealed partial class Main : Form
             LogConfig.LoggingEnabled = Config.Hub.LoggingEnabled;
             CB_Mode.SelectedValue = (int)Config.Mode;
             RunningEnvironment = GetRunner(Config);
+            StartWebApi(RunningEnvironment);
             foreach (var bot in Config.Bots)
             {
                 bot.Initialize();
@@ -81,6 +83,7 @@ public sealed partial class Main : Form
         {
             Config = new ProgramConfig();
             RunningEnvironment = GetRunner(Config);
+            StartWebApi(RunningEnvironment);
             Config.Hub.Folder.CreateDefaults(Program.WorkingDirectory);
         }
 
@@ -306,7 +309,29 @@ public sealed partial class Main : Form
     private void UpdateRunnerAndUI()
     {
         RunningEnvironment = GetRunner(Config);
+        StartWebApi(RunningEnvironment);
         Text = $"{(string.IsNullOrEmpty(Config.Hub.BotName) ? "CrabBot.NET" : Config.Hub.BotName)} {CrabBot.Version} ({Config.Mode})";
+    }
+
+    // The WebAPI project is only ever referenced from this WinForms host, so
+    // this is the one place that can turn its generic PokeTradeHub<T> into
+    // the non-generic IWebTradeHub the API server expects. WebApiServer.Start
+    // no-ops past the first real Kestrel bind, so calling this again on a
+    // mode switch just repoints it at the new hub.
+    private static void StartWebApi(IPokeBotRunner env)
+    {
+        IWebTradeHub? hub = env switch
+        {
+            PokeBotRunnerImpl<PK8> r => new WebTradeHub<PK8>(r.Hub),
+            PokeBotRunnerImpl<PA8> r => new WebTradeHub<PA8>(r.Hub),
+            PokeBotRunnerImpl<PB8> r => new WebTradeHub<PB8>(r.Hub),
+            PokeBotRunnerImpl<PK9> r => new WebTradeHub<PK9>(r.Hub),
+            PokeBotRunnerImpl<PA9> r => new WebTradeHub<PA9>(r.Hub),
+            PokeBotRunnerImpl<PB7> r => new WebTradeHub<PB7>(r.Hub),
+            _ => null,
+        };
+        if (hub is not null)
+            WebApiServer.Start(hub);
     }
 
     private void B_Start_Click(object sender, EventArgs e)
