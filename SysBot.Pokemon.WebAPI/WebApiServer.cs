@@ -270,6 +270,34 @@ public static class WebApiServer
                 return Results.Json(new { success = true, token = sessionToken, userId = user.Id, email = user.Email, displayName = user.DisplayName });
             });
 
+            // POST /api/auth/register  { email, password, displayName? }
+            app.MapPost("/api/auth/register", async (HttpRequest request) =>
+            {
+                var (email, password, displayName) = await ReadEmailPasswordFields(request);
+                if (email is null || password is null)
+                    return Results.Json(new { success = false, message = "email and password are required." }, statusCode: 400);
+
+                var (success, error, token, user) = SessionAuth.RegisterWithPassword(email, password, displayName ?? "");
+                if (!success || user is null)
+                    return Results.Json(new { success = false, message = error }, statusCode: 400);
+
+                return Results.Json(new { success = true, token, userId = user.Id, email = user.Email, displayName = user.DisplayName });
+            });
+
+            // POST /api/auth/login  { email, password }
+            app.MapPost("/api/auth/login", async (HttpRequest request) =>
+            {
+                var (email, password, _) = await ReadEmailPasswordFields(request);
+                if (email is null || password is null)
+                    return Results.Json(new { success = false, message = "email and password are required." }, statusCode: 400);
+
+                var (success, error, token, user) = SessionAuth.SignInWithPassword(email, password);
+                if (!success || user is null)
+                    return Results.Json(new { success = false, message = error }, statusCode: 401);
+
+                return Results.Json(new { success = true, token, userId = user.Id, email = user.Email, displayName = user.DisplayName });
+            });
+
             // GET /api/me
             app.MapGet("/api/me", (HttpRequest request) =>
             {
@@ -366,6 +394,28 @@ public static class WebApiServer
         catch (Exception ex)
         {
             LogUtil.LogSafe(ex, "WebAPI");
+        }
+    }
+
+    private static async Task<(string? Email, string? Password, string? DisplayName)> ReadEmailPasswordFields(HttpRequest request)
+    {
+        string body;
+        using (var reader = new StreamReader(request.Body))
+            body = await reader.ReadToEndAsync();
+
+        try
+        {
+            var root = JsonDocument.Parse(body).RootElement;
+            var email = root.TryGetProperty("email", out var e) ? e.GetString()?.Trim() : null;
+            var password = root.TryGetProperty("password", out var p) ? p.GetString() : null;
+            var displayName = root.TryGetProperty("displayName", out var n) ? n.GetString()?.Trim() : null;
+            if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(password))
+                return (null, null, null);
+            return (email, password, displayName);
+        }
+        catch
+        {
+            return (null, null, null);
         }
     }
 

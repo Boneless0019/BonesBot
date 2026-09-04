@@ -23,6 +23,7 @@ public static class AppDb
                 ProviderSubject TEXT NOT NULL,
                 Email TEXT NULL,
                 DisplayName TEXT NULL,
+                PasswordHash TEXT NULL,
                 CreatedAtUtc TEXT NOT NULL,
                 LastSeenAtUtc TEXT NOT NULL,
                 UNIQUE(Provider, ProviderSubject)
@@ -50,6 +51,30 @@ public static class AppDb
             CREATE INDEX IF NOT EXISTS IX_TradeHistory_UserId ON TradeHistory(UserId);
             """;
         cmd.ExecuteNonQuery();
+
+        // PasswordHash was added after Users first shipped — CREATE TABLE IF
+        // NOT EXISTS above won't retrofit it onto a db file that already
+        // exists without it.
+        using var pragma = conn.CreateCommand();
+        pragma.CommandText = "PRAGMA table_info(Users)";
+        using var reader = pragma.ExecuteReader();
+        var hasPasswordHash = false;
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), "PasswordHash", StringComparison.OrdinalIgnoreCase))
+            {
+                hasPasswordHash = true;
+                break;
+            }
+        }
+        reader.Close();
+
+        if (!hasPasswordHash)
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE Users ADD COLUMN PasswordHash TEXT NULL";
+            alter.ExecuteNonQuery();
+        }
     }
 
     public static SqliteConnection OpenConnection()

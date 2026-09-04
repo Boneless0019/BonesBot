@@ -106,6 +106,112 @@ public static class SessionAuth
             reader.IsDBNull(2) ? "" : reader.GetString(2));
     }
 
+    public static (bool Success, string? Error, string? Token, AppUser? User) RegisterWithPassword(string email, string password, string displayName)
+    {
+        email = email.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(email) || !email.Contains('@') || email.Contains(' '))
+            return (false, "Enter a valid email address.", null, null);
+        if (password.Length < 8)
+            return (false, "Password must be at least 8 characters.", null, null);
+
+        var effectiveName = string.IsNullOrWhiteSpace(displayName) ? email : displayName;
+
+        using var conn = AppDb.OpenConnection();
+        using var tx = conn.BeginTransaction();
+        var now = DateTime.UtcNow.ToString("o");
+
+        using (var find = conn.CreateCommand())
+        {
+            find.Transaction = tx;
+            find.CommandText = "SELECT 1 FROM Users WHERE Provider = 'email' AND ProviderSubject = $e";
+            find.Parameters.AddWithValue("$e", email);
+            if (find.ExecuteScalar() is not null)
+                return (false, "An account with that email already exists.", null, null);
+        }
+
+        var userId = Guid.NewGuid().ToString("N");
+        var hash = PasswordHasher.Hash(password);
+
+        using (var insert = conn.CreateCommand())
+        {
+            insert.Transaction = tx;
+            insert.CommandText = """
+                INSERT INTO Users (Id, Provider, ProviderSubject, Email, DisplayName, PasswordHash, CreatedAtUtc, LastSeenAtUtc)
+                VALUES ($id, 'email', $e, $e, $name, $hash, $now, $now)
+                """;
+            insert.Parameters.AddWithValue("$id", userId);
+            insert.Parameters.AddWithValue("$e", email);
+            insert.Parameters.AddWithValue("$name", effectiveName);
+            insert.Parameters.AddWithValue("$hash", hash);
+            insert.Parameters.AddWithValue("$now", now);
+            insert.ExecuteNonQuery();
+        }
+
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        using (var session = conn.CreateCommand())
+        {
+            session.Transaction = tx;
+            session.CommandText = "INSERT INTO Sessions (Token, UserId, CreatedAtUtc) VALUES ($t, $u, $now)";
+            session.Parameters.AddWithValue("$t", token);
+            session.Parameters.AddWithValue("$u", userId);
+            session.Parameters.AddWithValue("$now", now);
+            session.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+        return (true, null, token, new AppUser(userId, email, effectiveName));
+    }
+
+    public static (bool Success, string? Error, string? Token, AppUser? User) SignInWithPassword(string email, string password)
+    {
+        email = email.Trim().ToLowerInvariant();
+
+        using var conn = AppDb.OpenConnection();
+
+        string userId;
+        string displayName;
+        string? hash;
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT Id, DisplayName, PasswordHash FROM Users WHERE Provider = 'email' AND ProviderSubject = $e";
+            cmd.Parameters.AddWithValue("$e", email);
+            using var reader = cmd.ExecuteReader();
+            // Same generic message whether the email is unknown or the
+            // password is wrong — don't let this endpoint reveal which
+            // emails have accounts.
+            if (!reader.Read())
+                return (false, "Incorrect email or password.", null, null);
+
+            userId = reader.GetString(0);
+            displayName = reader.IsDBNull(1) ? email : reader.GetString(1);
+            hash = reader.IsDBNull(2) ? null : reader.GetString(2);
+        }
+
+        if (hash is null || !PasswordHasher.Verify(password, hash))
+            return (false, "Incorrect email or password.", null, null);
+
+        var now = DateTime.UtcNow.ToString("o");
+        using (var touch = conn.CreateCommand())
+        {
+            touch.CommandText = "UPDATE Users SET LastSeenAtUtc = $now WHERE Id = $id";
+            touch.Parameters.AddWithValue("$now", now);
+            touch.Parameters.AddWithValue("$id", userId);
+            touch.ExecuteNonQuery();
+        }
+
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        using (var session = conn.CreateCommand())
+        {
+            session.CommandText = "INSERT INTO Sessions (Token, UserId, CreatedAtUtc) VALUES ($t, $u, $now)";
+            session.Parameters.AddWithValue("$t", token);
+            session.Parameters.AddWithValue("$u", userId);
+            session.Parameters.AddWithValue("$now", now);
+            session.ExecuteNonQuery();
+        }
+
+        return (true, null, token, new AppUser(userId, email, displayName));
+    }
+
     public static void SignOut(string? bearerToken)
     {
         if (string.IsNullOrWhiteSpace(bearerToken))
