@@ -213,6 +213,15 @@ public static class SessionAuth
         return (true, null, token, new AppUser(userId, email, displayName));
     }
 
+    public static bool GetMarketingOptIn(string userId)
+    {
+        using var conn = AppDb.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT MarketingOptIn FROM Users WHERE Id = $id";
+        cmd.Parameters.AddWithValue("$id", userId);
+        return Convert.ToInt64(cmd.ExecuteScalar() ?? 0L) != 0;
+    }
+
     public static void SetMarketingOptIn(string userId, bool optIn)
     {
         using var conn = AppDb.OpenConnection();

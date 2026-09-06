@@ -381,7 +381,7 @@ public static class WebApiServer
                 var user = SessionAuth.Validate(bearer);
                 if (user is null)
                     return Results.Json(new { error = "Not signed in." }, statusCode: 401);
-                return Results.Json(new { userId = user.Id, email = user.Email, displayName = user.DisplayName });
+                return Results.Json(new { userId = user.Id, email = user.Email, displayName = user.DisplayName, marketingOptIn = SessionAuth.GetMarketingOptIn(user.Id) });
             });
 
             // POST /api/me/marketing-opt-in  { optIn: bool }
