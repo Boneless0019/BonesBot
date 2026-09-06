@@ -71,6 +71,15 @@ public class WebTradeNotifier<T> : IPokeTradeNotifier<T> where T : PKM, new()
     // account that requested this trade. Trades from the anonymous web
     // frontend (no bearer token) have no AppUserId and are skipped — there's
     // no account to attach the history to.
+    //
+    // `result` here is what the bot actually received from the human's own
+    // game in the trade — e.g. a throwaway Bulbasaur offered up to get a
+    // requested Giratina — matching what SysBot's Discord flow already
+    // hands back as a receipt. That's what gets saved as the history file,
+    // so the row's species/shiny/level must describe `result`, not the
+    // originally-requested Pokémon (session.SpeciesName etc., kept
+    // separately as RequestedSpeciesName for context — "gave a Bulbasaur
+    // for a Giratina" needs both halves).
     private void PersistHistoryIfOwned(T result)
     {
         if (!_sessions.TryGetValue(_sessionId, out var session) || session.AppUserId is null)
@@ -84,17 +93,20 @@ public class WebTradeNotifier<T> : IPokeTradeNotifier<T> where T : PKM, new()
             var filePath = Path.Combine(folder, fileName);
             File.WriteAllBytes(filePath, result.DecryptedPartyData);
 
+            var givenSpeciesName = GameInfo.Strings.Species[result.Species];
+
             using var conn = AppDb.OpenConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                INSERT INTO TradeHistory (Id, UserId, SpeciesName, IsShiny, Level, TradeCode, RequestedAtUtc, CompletedAtUtc, FilePath)
-                VALUES ($id, $u, $species, $shiny, $level, $code, $req, $done, $file)
+                INSERT INTO TradeHistory (Id, UserId, SpeciesName, IsShiny, Level, RequestedSpeciesName, TradeCode, RequestedAtUtc, CompletedAtUtc, FilePath)
+                VALUES ($id, $u, $species, $shiny, $level, $reqSpecies, $code, $req, $done, $file)
                 """;
             cmd.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N"));
             cmd.Parameters.AddWithValue("$u", session.AppUserId);
-            cmd.Parameters.AddWithValue("$species", session.SpeciesName);
-            cmd.Parameters.AddWithValue("$shiny", session.IsShiny ? 1 : 0);
-            cmd.Parameters.AddWithValue("$level", session.Level);
+            cmd.Parameters.AddWithValue("$species", givenSpeciesName);
+            cmd.Parameters.AddWithValue("$shiny", result.IsShiny ? 1 : 0);
+            cmd.Parameters.AddWithValue("$level", result.CurrentLevel);
+            cmd.Parameters.AddWithValue("$reqSpecies", session.SpeciesName);
             cmd.Parameters.AddWithValue("$code", session.TradeCode);
             cmd.Parameters.AddWithValue("$req", session.RequestedAtUtc);
             cmd.Parameters.AddWithValue("$done", DateTime.UtcNow.ToString("o"));

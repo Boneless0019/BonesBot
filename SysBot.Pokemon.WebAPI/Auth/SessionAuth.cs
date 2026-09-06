@@ -106,7 +106,7 @@ public static class SessionAuth
             reader.IsDBNull(2) ? "" : reader.GetString(2));
     }
 
-    public static (bool Success, string? Error, string? Token, AppUser? User) RegisterWithPassword(string email, string password, string displayName)
+    public static (bool Success, string? Error, string? Token, AppUser? User) RegisterWithPassword(string email, string password, string displayName, bool marketingOptIn = false)
     {
         email = email.Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(email) || !email.Contains('@') || email.Contains(' '))
@@ -136,13 +136,14 @@ public static class SessionAuth
         {
             insert.Transaction = tx;
             insert.CommandText = """
-                INSERT INTO Users (Id, Provider, ProviderSubject, Email, DisplayName, PasswordHash, CreatedAtUtc, LastSeenAtUtc)
-                VALUES ($id, 'email', $e, $e, $name, $hash, $now, $now)
+                INSERT INTO Users (Id, Provider, ProviderSubject, Email, DisplayName, PasswordHash, MarketingOptIn, CreatedAtUtc, LastSeenAtUtc)
+                VALUES ($id, 'email', $e, $e, $name, $hash, $optIn, $now, $now)
                 """;
             insert.Parameters.AddWithValue("$id", userId);
             insert.Parameters.AddWithValue("$e", email);
             insert.Parameters.AddWithValue("$name", effectiveName);
             insert.Parameters.AddWithValue("$hash", hash);
+            insert.Parameters.AddWithValue("$optIn", marketingOptIn ? 1 : 0);
             insert.Parameters.AddWithValue("$now", now);
             insert.ExecuteNonQuery();
         }
@@ -210,6 +211,16 @@ public static class SessionAuth
         }
 
         return (true, null, token, new AppUser(userId, email, displayName));
+    }
+
+    public static void SetMarketingOptIn(string userId, bool optIn)
+    {
+        using var conn = AppDb.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE Users SET MarketingOptIn = $optIn WHERE Id = $id";
+        cmd.Parameters.AddWithValue("$optIn", optIn ? 1 : 0);
+        cmd.Parameters.AddWithValue("$id", userId);
+        cmd.ExecuteNonQuery();
     }
 
     public static void SignOut(string? bearerToken)

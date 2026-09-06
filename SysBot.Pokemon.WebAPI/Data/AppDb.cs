@@ -52,27 +52,34 @@ public static class AppDb
             """;
         cmd.ExecuteNonQuery();
 
-        // PasswordHash was added after Users first shipped — CREATE TABLE IF
-        // NOT EXISTS above won't retrofit it onto a db file that already
-        // exists without it.
+        // Columns added after their table first shipped — CREATE TABLE IF
+        // NOT EXISTS above won't retrofit them onto a db file that already
+        // exists without them.
+        EnsureColumn(conn, "Users", "PasswordHash", "TEXT NULL");
+        EnsureColumn(conn, "Users", "MarketingOptIn", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "TradeHistory", "RequestedSpeciesName", "TEXT NULL");
+    }
+
+    private static void EnsureColumn(SqliteConnection conn, string table, string column, string columnDefinition)
+    {
         using var pragma = conn.CreateCommand();
-        pragma.CommandText = "PRAGMA table_info(Users)";
+        pragma.CommandText = $"PRAGMA table_info({table})";
         using var reader = pragma.ExecuteReader();
-        var hasPasswordHash = false;
+        var hasColumn = false;
         while (reader.Read())
         {
-            if (string.Equals(reader.GetString(1), "PasswordHash", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
             {
-                hasPasswordHash = true;
+                hasColumn = true;
                 break;
             }
         }
         reader.Close();
 
-        if (!hasPasswordHash)
+        if (!hasColumn)
         {
             using var alter = conn.CreateCommand();
-            alter.CommandText = "ALTER TABLE Users ADD COLUMN PasswordHash TEXT NULL";
+            alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {columnDefinition}";
             alter.ExecuteNonQuery();
         }
     }

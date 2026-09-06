@@ -40,6 +40,82 @@ public static class WebApiServer
         Task.Run(() => RunAsync(port, token), token);
     }
 
+    private static bool IsAdminAuthorized(HttpRequest request)
+    {
+        var adminKey = ReadFirstLine("admin-key.txt");
+        var provided = request.Query["key"].ToString();
+        return !string.IsNullOrEmpty(adminKey) && provided == adminKey;
+    }
+
+    private static string AdminDashboardHtml(string key)
+    {
+        var encodedKey = Uri.EscapeDataString(key);
+        return $$"""
+            <!DOCTYPE html>
+            <html>
+            <head>
+            <meta charset="utf-8">
+            <title>BonesBot Trade — Admin</title>
+            <style>
+                body { font-family: -apple-system, sans-serif; margin: 2rem; background: #111; color: #eee; }
+                h1 { font-size: 1.3rem; }
+                .cards { display: flex; gap: 1rem; margin-bottom: 2rem; flex-wrap: wrap; }
+                .card { background: #1c1c1e; border-radius: 10px; padding: 1rem 1.5rem; min-width: 140px; }
+                .card .num { font-size: 1.8rem; font-weight: 700; }
+                .card .label { color: #999; font-size: 0.85rem; }
+                table { border-collapse: collapse; width: 100%; margin-bottom: 2rem; font-size: 0.9rem; }
+                th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid #333; }
+                th { color: #999; font-weight: 600; }
+                .yes { color: #4caf50; } .no { color: #666; }
+                .shiny { color: #ffd54f; }
+            </style>
+            </head>
+            <body>
+            <h1>BonesBot Trade — Admin Dashboard</h1>
+            <div class="cards" id="cards">Loading…</div>
+            <h2>Users</h2>
+            <table id="users"><thead><tr>
+                <th>Email</th><th>Name</th><th>Sign-in</th><th>Marketing OK</th><th>Trades</th><th>Joined</th><th>Last Seen</th>
+            </tr></thead><tbody></tbody></table>
+            <h2>Trades</h2>
+            <table id="trades"><thead><tr>
+                <th>User</th><th>Gave</th><th>For</th><th>Level</th><th>Code</th><th>Requested</th><th>Completed</th>
+            </tr></thead><tbody></tbody></table>
+            <script>
+                fetch('/api/admin/stats?key={{encodedKey}}').then(r => r.json()).then(d => {
+                    document.getElementById('cards').innerHTML = `
+                        <div class="card"><div class="num">${d.totalUsers}</div><div class="label">Total Users</div></div>
+                        <div class="card"><div class="num">${d.totalTrades}</div><div class="label">Total Trades</div></div>
+                        <div class="card"><div class="num">${d.marketingOptInCount}</div><div class="label">Marketing Opt-In</div></div>
+                    `;
+                    const usersBody = document.querySelector('#users tbody');
+                    d.users.forEach(u => {
+                        usersBody.innerHTML += `<tr>
+                            <td>${u.email}</td><td>${u.displayName}</td><td>${u.provider}</td>
+                            <td class="${u.marketingOptIn ? 'yes' : 'no'}">${u.marketingOptIn ? 'Yes' : 'No'}</td>
+                            <td>${u.tradeCount}</td><td>${u.createdAtUtc}</td><td>${u.lastSeenAtUtc}</td>
+                        </tr>`;
+                    });
+                    const tradesBody = document.querySelector('#trades tbody');
+                    d.trades.forEach(t => {
+                        const gave = t.gaveSpeciesName + (t.isShiny ? ' ★' : '');
+                        tradesBody.innerHTML += `<tr>
+                            <td>${t.userDisplayName || t.userEmail}</td>
+                            <td class="${t.isShiny ? 'shiny' : ''}">${gave}</td>
+                            <td>${t.requestedSpeciesName || '—'}</td>
+                            <td>${t.level}</td><td>${String(t.tradeCode).padStart(8,'0')}</td>
+                            <td>${t.requestedAtUtc}</td><td>${t.completedAtUtc || 'pending'}</td>
+                        </tr>`;
+                    });
+                }).catch(e => {
+                    document.getElementById('cards').textContent = 'Failed to load: ' + e;
+                });
+            </script>
+            </body>
+            </html>
+            """;
+    }
+
     private static string? ReadFirstLine(string fileName)
     {
         var path = Path.Combine(AppContext.BaseDirectory, fileName);
@@ -273,11 +349,11 @@ public static class WebApiServer
             // POST /api/auth/register  { email, password, displayName? }
             app.MapPost("/api/auth/register", async (HttpRequest request) =>
             {
-                var (email, password, displayName) = await ReadEmailPasswordFields(request);
+                var (email, password, displayName, marketingOptIn) = await ReadEmailPasswordFields(request);
                 if (email is null || password is null)
                     return Results.Json(new { success = false, message = "email and password are required." }, statusCode: 400);
 
-                var (success, error, token, user) = SessionAuth.RegisterWithPassword(email, password, displayName ?? "");
+                var (success, error, token, user) = SessionAuth.RegisterWithPassword(email, password, displayName ?? "", marketingOptIn);
                 if (!success || user is null)
                     return Results.Json(new { success = false, message = error }, statusCode: 400);
 
@@ -287,7 +363,7 @@ public static class WebApiServer
             // POST /api/auth/login  { email, password }
             app.MapPost("/api/auth/login", async (HttpRequest request) =>
             {
-                var (email, password, _) = await ReadEmailPasswordFields(request);
+                var (email, password, _, _) = await ReadEmailPasswordFields(request);
                 if (email is null || password is null)
                     return Results.Json(new { success = false, message = "email and password are required." }, statusCode: 400);
 
@@ -306,6 +382,33 @@ public static class WebApiServer
                 if (user is null)
                     return Results.Json(new { error = "Not signed in." }, statusCode: 401);
                 return Results.Json(new { userId = user.Id, email = user.Email, displayName = user.DisplayName });
+            });
+
+            // POST /api/me/marketing-opt-in  { optIn: bool }
+            app.MapPost("/api/me/marketing-opt-in", async (HttpRequest request) =>
+            {
+                var bearer = SessionAuth.ExtractBearerToken(request.Headers.Authorization);
+                var user = SessionAuth.Validate(bearer);
+                if (user is null)
+                    return Results.Json(new { error = "Not signed in." }, statusCode: 401);
+
+                string body;
+                using (var reader = new StreamReader(request.Body))
+                    body = await reader.ReadToEndAsync();
+
+                bool optIn;
+                try
+                {
+                    var root = JsonDocument.Parse(body).RootElement;
+                    optIn = root.TryGetProperty("optIn", out var o) && o.ValueKind == JsonValueKind.True;
+                }
+                catch
+                {
+                    return Results.Json(new { success = false, message = "Invalid JSON." }, statusCode: 400);
+                }
+
+                SessionAuth.SetMarketingOptIn(user.Id, optIn);
+                return Results.Json(new { success = true, optIn });
             });
 
             // POST /api/auth/logout
@@ -327,7 +430,7 @@ public static class WebApiServer
                 using var conn = AppDb.OpenConnection();
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = """
-                    SELECT Id, SpeciesName, IsShiny, Level, TradeCode, RequestedAtUtc, CompletedAtUtc, FilePath
+                    SELECT Id, SpeciesName, IsShiny, Level, TradeCode, RequestedAtUtc, CompletedAtUtc, FilePath, RequestedSpeciesName
                     FROM TradeHistory WHERE UserId = $u ORDER BY RequestedAtUtc DESC
                     """;
                 cmd.Parameters.AddWithValue("$u", user.Id);
@@ -346,6 +449,7 @@ public static class WebApiServer
                         requestedAtUtc = reader.GetString(5),
                         completedAtUtc = reader.IsDBNull(6) ? null : reader.GetString(6),
                         hasFile = !reader.IsDBNull(7),
+                        requestedSpeciesName = reader.IsDBNull(8) ? null : reader.GetString(8),
                     });
                 }
                 return Results.Json(rows);
@@ -373,17 +477,91 @@ public static class WebApiServer
             });
 
             // GET /api/admin/stats?key=...
-            // Lets the owner check how many accounts exist without touching the
-            // sqlite file directly. Gated by admin-key.txt, same convention as
-            // member-keys.txt — create that file with one secret line to enable.
+            // Full dashboard data: per-user summary (trade count, marketing
+            // opt-in) and the full trade list. Gated by admin-key.txt, same
+            // convention as member-keys.txt — create that file with one
+            // secret line to enable. Emails are visible here for normal
+            // account administration; MarketingOptIn is what actually governs
+            // who it's okay to send promotional email to.
             app.MapGet("/api/admin/stats", (HttpRequest request) =>
             {
-                var adminKey = ReadFirstLine("admin-key.txt");
-                var provided = request.Query["key"].ToString();
-                if (string.IsNullOrEmpty(adminKey) || provided != adminKey)
+                if (!IsAdminAuthorized(request))
                     return Results.Json(new { error = "Not authorized." }, statusCode: 401);
 
-                return Results.Json(new { totalUsers = SessionAuth.CountUsers() });
+                using var conn = AppDb.OpenConnection();
+
+                var users = new System.Collections.Generic.List<object>();
+                var marketingOptInCount = 0;
+                using (var cmd = conn.CreateCommand())
+                {
+                    cmd.CommandText = """
+                        SELECT u.Id, u.Email, u.DisplayName, u.Provider, u.MarketingOptIn, u.CreatedAtUtc, u.LastSeenAtUtc,
+                               (SELECT COUNT(*) FROM TradeHistory t WHERE t.UserId = u.Id) AS TradeCount
+                        FROM Users u ORDER BY u.CreatedAtUtc DESC
+                        """;
+                    using var reader = cmd.ExecuteReader();
+                    while (reader.Read())
+                    {
+                        var optedIn = reader.GetInt64(4) != 0;
+                        if (optedIn) marketingOptInCount++;
+                        users.Add(new
+                        {
+                            id = reader.GetString(0),
+                            email = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                            displayName = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                            provider = reader.GetString(3),
+                            marketingOptIn = optedIn,
+                            createdAtUtc = reader.GetString(5),
+                            lastSeenAtUtc = reader.GetString(6),
+                            tradeCount = reader.GetInt64(7),
+                        });
+                    }
+                }
+
+                var trades = new System.Collections.Generic.List<object>();
+                using (var cmd = conn.CreateCommand())
+                {
+                    cmd.CommandText = """
+                        SELECT u.Email, u.DisplayName, t.SpeciesName, t.RequestedSpeciesName, t.IsShiny, t.Level,
+                               t.TradeCode, t.RequestedAtUtc, t.CompletedAtUtc
+                        FROM TradeHistory t JOIN Users u ON u.Id = t.UserId
+                        ORDER BY t.RequestedAtUtc DESC
+                        """;
+                    using var reader = cmd.ExecuteReader();
+                    while (reader.Read())
+                    {
+                        trades.Add(new
+                        {
+                            userEmail = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                            userDisplayName = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                            gaveSpeciesName = reader.GetString(2),
+                            requestedSpeciesName = reader.IsDBNull(3) ? null : reader.GetString(3),
+                            isShiny = reader.GetInt64(4) != 0,
+                            level = reader.GetInt64(5),
+                            tradeCode = reader.GetInt64(6),
+                            requestedAtUtc = reader.GetString(7),
+                            completedAtUtc = reader.IsDBNull(8) ? null : reader.GetString(8),
+                        });
+                    }
+                }
+
+                return Results.Json(new
+                {
+                    totalUsers = users.Count,
+                    totalTrades = trades.Count,
+                    marketingOptInCount,
+                    users,
+                    trades,
+                });
+            });
+
+            // GET /admin?key=...  — simple HTML dashboard, fetches /api/admin/stats itself.
+            app.MapGet("/admin", (HttpRequest request) =>
+            {
+                if (!IsAdminAuthorized(request))
+                    return Results.Text("Not authorized. Append ?key=<your admin-key.txt value>.", "text/plain", statusCode: 401);
+
+                return Results.Content(AdminDashboardHtml(request.Query["key"].ToString()), "text/html");
             });
 
             LogUtil.LogInfo($"Web API available at http://localhost:{port}", "WebAPI");
@@ -397,7 +575,7 @@ public static class WebApiServer
         }
     }
 
-    private static async Task<(string? Email, string? Password, string? DisplayName)> ReadEmailPasswordFields(HttpRequest request)
+    private static async Task<(string? Email, string? Password, string? DisplayName, bool MarketingOptIn)> ReadEmailPasswordFields(HttpRequest request)
     {
         string body;
         using (var reader = new StreamReader(request.Body))
@@ -409,13 +587,14 @@ public static class WebApiServer
             var email = root.TryGetProperty("email", out var e) ? e.GetString()?.Trim() : null;
             var password = root.TryGetProperty("password", out var p) ? p.GetString() : null;
             var displayName = root.TryGetProperty("displayName", out var n) ? n.GetString()?.Trim() : null;
+            var marketingOptIn = root.TryGetProperty("marketingOptIn", out var m) && m.ValueKind == JsonValueKind.True;
             if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(password))
-                return (null, null, null);
-            return (email, password, displayName);
+                return (null, null, null, false);
+            return (email, password, displayName, marketingOptIn);
         }
         catch
         {
-            return (null, null, null);
+            return (null, null, null, false);
         }
     }
 

@@ -23,7 +23,13 @@ public record MoveDetail(string Name, int Pp);
 public record CatalogDetail(
     string FileName, string Species, int DexNumber, string Form, bool IsShiny,
     string Game, int Level, string Nickname, string Gender, string Nature, string Ability,
-    MoveDetail[] Moves, int[] Stats, int[] Evs, int[] Ivs);
+    MoveDetail[] Moves, int[] Stats, int[] Evs, int[] Ivs,
+    // OriginGame is the Pokémon's own origin (e.g. "Ruby"), independent of
+    // Game (whatever game is currently hosting it) — they differ whenever a
+    // Pokémon has passed through HOME. HasHomeTracker mirrors the same
+    // IHomeTrack check WebTradeHub's DisallowTracked trade policy already
+    // uses, surfaced here just for display.
+    string OriginGame, bool HasHomeTracker);
 
 public record LegalityCheckResult(bool Legal, string Message, string? SpeciesName);
 
@@ -169,7 +175,9 @@ public class WebTradeHub<T> : IWebTradeHub where T : PKM, new()
                 Moves: [.. moves],
                 Stats: [pkm.Stat_HPMax, pkm.Stat_ATK, pkm.Stat_DEF, pkm.Stat_SPA, pkm.Stat_SPD, pkm.Stat_SPE],
                 Evs: Reorder(evs),
-                Ivs: Reorder(ivs));
+                Ivs: Reorder(ivs),
+                OriginGame: GameInfo.GetVersionName(pkm.Version),
+                HasHomeTracker: pkm is IHomeTrack { HasTracker: true });
         }
         catch
         {
