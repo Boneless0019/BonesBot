@@ -9,10 +9,8 @@ namespace SysBot.Pokemon.WebAPI.Auth;
 
 public record VerifiedIdentity(string Subject, string? Email, string? DisplayName);
 
-// Verifies a provider's identity token (Sign in with Apple / Google Sign-In)
-// server-side against that provider's published JWKS, rather than trusting
-// whatever the client claims. Apple and Google both publish standard OIDC
-// JWKS endpoints, so one implementation covers both providers.
+// Verifies a provider's identity token server-side against that provider's
+// published JWKS, rather than trusting whatever the client claims.
 public abstract class OidcTokenVerifier(string jwksUrl, string issuer, string audience)
 {
     private static readonly HttpClient Http = new();
@@ -64,16 +62,18 @@ public abstract class OidcTokenVerifier(string jwksUrl, string issuer, string au
     }
 }
 
-// Audience for Sign in with Apple is the app's bundle identifier.
-public sealed class AppleTokenVerifier(string bundleId) : OidcTokenVerifier(
-    jwksUrl: "https://appleid.apple.com/auth/keys",
-    issuer: "https://appleid.apple.com",
-    audience: bundleId);
-
-// Audience for Google Sign-In is the iOS OAuth Client ID from Google Cloud
-// Console (see README prerequisites) — read from google-client-id.txt at
-// startup, same flat-file convention as member-keys.txt.
-public sealed class GoogleTokenVerifier(string clientId) : OidcTokenVerifier(
-    jwksUrl: "https://www.googleapis.com/oauth2/v3/certs",
-    issuer: "https://accounts.google.com",
-    audience: clientId);
+// The app's one account system is Firebase Auth (client-side sign
+// up/sign in — email/password today, and Google/Apple later would go
+// through the same Firebase project with zero backend changes, since
+// Firebase folds every provider into the same kind of ID token). This
+// verifies that ID token the same way the old Apple/Google-specific
+// verifiers worked, against Firebase's own published JWKS — no Firebase
+// Admin SDK or service-account key needed on this server. Audience/issuer
+// is the Firebase project id: visible in the console, and as PROJECT_ID
+// inside the app's GoogleService-Info.plist. Read from
+// firebase-project-id.txt at startup, same flat-file convention as
+// member-keys.txt.
+public sealed class FirebaseTokenVerifier(string projectId) : OidcTokenVerifier(
+    jwksUrl: "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com",
+    issuer: $"https://securetoken.google.com/{projectId}",
+    audience: projectId);

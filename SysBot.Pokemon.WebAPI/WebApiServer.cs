@@ -18,17 +18,13 @@ public static class WebApiServer
     private static IWebTradeHub? _hub;
     private static bool _started;
 
-    // Bundle id for Sign in with Apple's audience check — must match
-    // App/project.yml's PRODUCT_BUNDLE_IDENTIFIER in BonesBotTrade.
-    // Overridable via apple-bundle-id.txt for forks/other apps.
-    private static readonly AppleTokenVerifier AppleVerifier = new(
-        ReadFirstLine("apple-bundle-id.txt") ?? "xyz.decima.bonesbottrade");
-
-    // Google Sign-In has no fixed default — the iOS OAuth Client ID comes
-    // from Google Cloud Console and must be dropped in google-client-id.txt
-    // next to the bot binary before /api/auth/google will work.
-    private static readonly GoogleTokenVerifier? GoogleVerifier =
-        ReadFirstLine("google-client-id.txt") is { } clientId ? new GoogleTokenVerifier(clientId) : null;
+    // The app's one account system is Firebase Auth — no fixed default,
+    // since every fork/instance has its own Firebase project. Drop the
+    // project id (visible in the Firebase console, and as PROJECT_ID inside
+    // GoogleService-Info.plist) into firebase-project-id.txt next to the
+    // bot binary before /api/auth/firebase will work.
+    private static readonly FirebaseTokenVerifier? FirebaseVerifier =
+        ReadFirstLine("firebase-project-id.txt") is { } projectId ? new FirebaseTokenVerifier(projectId) : null;
 
     public static void Start(IWebTradeHub hub, int port = 5000, CancellationToken token = default)
     {
@@ -313,65 +309,29 @@ public static class WebApiServer
             // ---- Accounts (iOS app only — the routes above stay open for the
             // existing web frontend) ----
 
-            // POST /api/auth/apple  { identityToken }
-            app.MapPost("/api/auth/apple", async (HttpRequest request) =>
+            // POST /api/auth/firebase  { identityToken, marketingOptIn? }
+            // The app signs up/signs in against Firebase Auth directly (see
+            // BonesBotTrade's AppStore) and hands the resulting ID token
+            // here once, to get a bot-native session token back — the same
+            // exchange the old Apple/Google endpoints did, just against
+            // Firebase's ID tokens instead of Apple's/Google's directly.
+            // marketingOptIn is only applied the first time this identity is
+            // seen (new account); ignored on every later sign-in.
+            app.MapPost("/api/auth/firebase", async (HttpRequest request) =>
             {
-                var token = await ReadTokenField(request);
+                if (FirebaseVerifier is null)
+                    return Results.Json(new { success = false, message = "Sign-in is not configured on this server (missing firebase-project-id.txt)." }, statusCode: 503);
+
+                var (token, marketingOptIn) = await ReadFirebaseAuthFields(request);
                 if (token is null)
                     return Results.Json(new { success = false, message = "identityToken is required." }, statusCode: 400);
 
-                var identity = await AppleVerifier.VerifyAsync(token);
+                var identity = await FirebaseVerifier.VerifyAsync(token);
                 if (identity is null)
-                    return Results.Json(new { success = false, message = "Could not verify Apple identity token." }, statusCode: 401);
+                    return Results.Json(new { success = false, message = "Could not verify identity token." }, statusCode: 401);
 
-                var (sessionToken, user) = SessionAuth.SignIn("apple", identity);
+                var (sessionToken, user) = SessionAuth.SignIn("firebase", identity, marketingOptIn);
                 return Results.Json(new { success = true, token = sessionToken, userId = user.Id, email = user.Email, displayName = user.DisplayName });
-            });
-
-            // POST /api/auth/google  { identityToken }
-            app.MapPost("/api/auth/google", async (HttpRequest request) =>
-            {
-                if (GoogleVerifier is null)
-                    return Results.Json(new { success = false, message = "Google Sign-In is not configured on this server (missing google-client-id.txt)." }, statusCode: 503);
-
-                var token = await ReadTokenField(request);
-                if (token is null)
-                    return Results.Json(new { success = false, message = "identityToken is required." }, statusCode: 400);
-
-                var identity = await GoogleVerifier.VerifyAsync(token);
-                if (identity is null)
-                    return Results.Json(new { success = false, message = "Could not verify Google identity token." }, statusCode: 401);
-
-                var (sessionToken, user) = SessionAuth.SignIn("google", identity);
-                return Results.Json(new { success = true, token = sessionToken, userId = user.Id, email = user.Email, displayName = user.DisplayName });
-            });
-
-            // POST /api/auth/register  { email, password, displayName? }
-            app.MapPost("/api/auth/register", async (HttpRequest request) =>
-            {
-                var (email, password, displayName, marketingOptIn) = await ReadEmailPasswordFields(request);
-                if (email is null || password is null)
-                    return Results.Json(new { success = false, message = "email and password are required." }, statusCode: 400);
-
-                var (success, error, token, user) = SessionAuth.RegisterWithPassword(email, password, displayName ?? "", marketingOptIn);
-                if (!success || user is null)
-                    return Results.Json(new { success = false, message = error }, statusCode: 400);
-
-                return Results.Json(new { success = true, token, userId = user.Id, email = user.Email, displayName = user.DisplayName });
-            });
-
-            // POST /api/auth/login  { email, password }
-            app.MapPost("/api/auth/login", async (HttpRequest request) =>
-            {
-                var (email, password, _, _) = await ReadEmailPasswordFields(request);
-                if (email is null || password is null)
-                    return Results.Json(new { success = false, message = "email and password are required." }, statusCode: 400);
-
-                var (success, error, token, user) = SessionAuth.SignInWithPassword(email, password);
-                if (!success || user is null)
-                    return Results.Json(new { success = false, message = error }, statusCode: 401);
-
-                return Results.Json(new { success = true, token, userId = user.Id, email = user.Email, displayName = user.DisplayName });
             });
 
             // GET /api/me
@@ -575,7 +535,7 @@ public static class WebApiServer
         }
     }
 
-    private static async Task<(string? Email, string? Password, string? DisplayName, bool MarketingOptIn)> ReadEmailPasswordFields(HttpRequest request)
+    private static async Task<(string? Token, bool MarketingOptIn)> ReadFirebaseAuthFields(HttpRequest request)
     {
         string body;
         using (var reader = new StreamReader(request.Body))
@@ -584,35 +544,14 @@ public static class WebApiServer
         try
         {
             var root = JsonDocument.Parse(body).RootElement;
-            var email = root.TryGetProperty("email", out var e) ? e.GetString()?.Trim() : null;
-            var password = root.TryGetProperty("password", out var p) ? p.GetString() : null;
-            var displayName = root.TryGetProperty("displayName", out var n) ? n.GetString()?.Trim() : null;
+            var token = root.TryGetProperty("identityToken", out var t) ? t.GetString() : null;
             var marketingOptIn = root.TryGetProperty("marketingOptIn", out var m) && m.ValueKind == JsonValueKind.True;
-            if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(password))
-                return (null, null, null, false);
-            return (email, password, displayName, marketingOptIn);
+            return (string.IsNullOrWhiteSpace(token) ? null : token, marketingOptIn);
         }
         catch
         {
-            return (null, null, null, false);
+            return (null, false);
         }
     }
 
-    private static async Task<string?> ReadTokenField(HttpRequest request)
-    {
-        string body;
-        using (var reader = new StreamReader(request.Body))
-            body = await reader.ReadToEndAsync();
-
-        try
-        {
-            var root = JsonDocument.Parse(body).RootElement;
-            var value = root.TryGetProperty("identityToken", out var el) ? el.GetString() : null;
-            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-        }
-        catch
-        {
-            return null;
-        }
-    }
 }
