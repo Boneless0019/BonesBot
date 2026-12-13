@@ -24,6 +24,10 @@ public sealed class PokeTradeHubConfig : BaseConfig
     [TypeConverter(typeof(ExpandableObjectConverter))]
     public DistributionSettings Distribution { get; set; } = new();
 
+    [Category(BotTrade), Description("Week-long giveaways: a start and end time for distribution, a summary card for each traded Pokémon, and optional trade clips from SysDVR.")]
+    [TypeConverter(typeof(ExpandableObjectConverter))]
+    public GiveawaySettings Giveaway { get; set; } = new();
+
     // Encounter Bots - For finding or hosting Pokémon in-game.
     [Browsable(false)]
     [Category(BotEncounter)]

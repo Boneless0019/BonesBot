@@ -76,6 +76,10 @@ public class PokeTradeLogNotifier<T> : IPokeTradeNotifier<T> where T : PKM, new(
         if (info.Trainer.TrainerName == "Random Distribution" && result.IsNicknamed)
             ledyname = $" ({result.Nickname})";
 
+        // FORK ADDITION: giveaway summary card + clip for each finished distribution trade.
+        if (info.Type == PokeTradeType.Random)
+            Giveaway.GiveawayService.OnDistributionTradeFinished(info.TradeData, info.Code);
+
         var batchInfo = info.TotalBatchTrades > 1 ? $"[Trade {BatchTradeNumber}/{info.TotalBatchTrades}] " : "";
         LogUtil.LogInfo(routine.Connection.Label, $"{batchInfo}Finished trading {info.Trainer.TrainerName} {GameInfo.GetStrings("en").Species[info.TradeData.Species]} for {GameInfo.GetStrings("en").Species[result.Species]}{ledyname}");
 

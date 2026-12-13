@@ -182,6 +182,10 @@ public class TradeQueueManager<T> where T : PKM, new()
         if ((!cfg.DistributeWhileIdle && !force) || Hub.Ledy.Pool.Count == 0)
             return false;
 
+        // FORK ADDITION: a giveaway with a start/end time only hands out Pokémon inside that window.
+        if (!force && !Giveaway.GiveawayService.AllowDistribution(Hub.Config))
+            return false;
+
         var random = Hub.Ledy.Pool.GetRandomPoke();
         var code = cfg.RandomCode ? Hub.Config.Trade.GetRandomTradeCode() : cfg.TradeCode;
         var lgcode = GetDefaultLGCode();
